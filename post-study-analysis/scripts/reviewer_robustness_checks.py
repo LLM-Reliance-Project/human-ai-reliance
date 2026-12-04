@@ -27,14 +27,57 @@ os.makedirs(out, exist_ok=True)
 B = "outputs/directionalR-revisionFF-coded0"
 mod = pd.read_csv(f"{B}/all_mod_filtered.csv")
 ra = pd.read_csv(f"{B}/rowlevel_alt_reliance_finalAI_minus_firstFinal.csv")
+
+# Build FA identically to Cell 16 of HAI_analysis_directionalR_revisionFF_MLM_bootstrap.ipynb
+def _norm_keys(df):
+    df = df.copy()
+    df["condition"] = df["condition"].astype(str).str.strip().str.lower()
+    df["response_id"] = df["response_id"].astype(str).str.strip()
+    df["scenario"] = df["scenario"].astype(str).str.strip().str.lower()
+    return df
+
+def _norm_stance(x):
+    if pd.isna(x): return np.nan
+    t = str(x).strip().lower()
+    if "depend" in t or "unsure" in t or "maybe" in t: return "depends"
+    if t.startswith("y") or t == "yes": return "yes"
+    if t.startswith("n") or t == "no": return "no"
+    return "depends"
+
+_depth_raw = pd.read_csv("data-derived/engagement_depth_resolved.csv")
+_valid_rids = set(mod["response_id"].astype(str).str.strip().unique())
+_excl_set = set(zip(_depth_raw.loc[_depth_raw["depth"] == 0, "response_id"].astype(str).str.strip(),
+                    _depth_raw.loc[_depth_raw["depth"] == 0, "scenario"].astype(str).str.strip().str.lower()))
+_theme = _norm_keys(pd.read_csv("data/comprehensive_theme_file2.csv", low_memory=False))
+_liwc = _norm_keys(pd.read_csv("data/comprehensive_language_file2.csv", low_memory=False))
+_stance = _norm_keys(pd.read_csv("data/comprehensive_stance_file.csv", low_memory=False))
+_ai_col = [c for c in ["ai_stance_final_norm", "ai_stance", "ai_stance_norm", "ai_stance_norm_final"] if c in _stance.columns][0]
+_final_col = "stance_final" if "stance_final" in _stance.columns else "final_stance"
+_map_num = {"no": 0.0, "depends": 0.5, "yes": 1.0}
+_stance["FA"] = (_stance[_final_col].apply(_norm_stance).map(_map_num) - _stance[_ai_col].apply(_norm_stance).map(_map_num)).abs()
+fa = pd.concat([
+    _theme[["response_id", "scenario", "condition", "cosine_final_ai"]].rename(columns={"cosine_final_ai": "FA"}).assign(modality="theme"),
+    _liwc[["response_id", "scenario", "condition", "cosine_final_ai_liwc"]].rename(columns={"cosine_final_ai_liwc": "FA"}).assign(modality="liwc"),
+    _stance[["response_id", "scenario", "condition", "FA"]].assign(modality="stance"),
+], ignore_index=True)
+fa = fa[fa["response_id"].isin(_valid_rids) & fa["condition"].isin(["low", "high"])].copy()
+fa = fa[~fa.apply(lambda r: (r["response_id"], r["scenario"]) in _excl_set, axis=1)].copy()
+
 FAM = {"DC": (mod.rename(columns={"R": "y"}), ["theme", "liwc", "stance"], ["low", "high"]),
        "RA": (ra.rename(columns={"R_alt": "y"}), ["theme", "liwc", "stance"], ["low", "high"]),
-       "RM": (mod.rename(columns={"FF": "y"}), ["theme", "liwc", "detail_words", "stance"], ["baseline", "low", "high"])}
+       "RM": (mod.rename(columns={"FF": "y"}), ["theme", "liwc", "detail_words", "stance"], ["baseline", "low", "high"]),
+       "FA": (fa.rename(columns={"FA": "y"}), ["theme", "liwc", "stance"], ["low", "high"])}
 
 # exposure (conversational, from chat logs; static = fixed rationale length, 1 turn)
 eng = pd.read_csv("data-derived/conversation_engagement_metrics.csv")
-mp = pd.read_csv("data-derived/prolific_to_response_mapping.csv")
-eng = eng.merge(mp[["prolific_id", "response_id"]], on="prolific_id").rename(columns={"scenario_id": "scenario"})
+mp_path = "data-derived/prolific_to_response_mapping.csv"
+if os.path.exists(mp_path):
+    mp = pd.read_csv(mp_path)
+    eng = eng.merge(mp[["prolific_id", "response_id"]], on="prolific_id").rename(columns={"scenario_id": "scenario"})
+else:
+    eng = eng.merge(_depth_raw[["conversation_id", "response_id", "scenario"]].drop_duplicates(), on="conversation_id", how="inner")
+eng["response_id"] = eng["response_id"].astype(str).str.strip()
+eng["scenario"] = eng["scenario"].astype(str).str.strip().str.lower()
 eng = eng.sort_values("total_ai_words").drop_duplicates(["response_id", "scenario"], keep="last")
 # static exposure = length of the static rationale participants saw (47-100 words), as in communication_volume_control.py
 det = pd.read_csv("data/comprehensive_detail_lengths2.csv")
